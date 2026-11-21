@@ -172,7 +172,7 @@ def test_update_refreshes_the_overlay_with_wiggle_and_palletizing_status(
         viewport=viewport,
         context=mujoco.MjrContext.return_value,
         callback_related={"wiggle": "sentinel-wiggle-config"},
-        simulation_status={"all_items_palletized": True},
+        simulation_status={"all_items_palletized": True, "waiting_for_close": False},
     )
 
 
@@ -195,3 +195,68 @@ def test_post_run_and_reset_do_not_raise(initialized_viewer: ViewerCallback) -> 
     """`post_run` and `reset` should be safe no-ops."""
     initialized_viewer.post_run()
     initialized_viewer.reset()
+
+
+def test_post_evaluation_returns_at_once_by_default(
+    initialized_viewer: ViewerCallback, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without `keep_open_after_run`, `post_evaluation` should neither render nor wait for the window to be closed."""
+    monkeypatch.setattr(glfw, "wait_events_timeout", MagicMock())
+    initialized_viewer.update = MagicMock()
+
+    initialized_viewer.post_evaluation()
+
+    assert initialized_viewer.waits_after_evaluation is False
+    initialized_viewer.update.assert_not_called()
+    glfw.wait_events_timeout.assert_not_called()
+
+
+@pytest.fixture
+def viewer_kept_open(
+    patched_viewer_dependencies: dict, mock_core_with_step_info: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> ViewerCallback:
+    """An initialized `ViewerCallback` that keeps showing a finished run until its window is closed."""
+    monkeypatch.setattr(glfw, "wait_events_timeout", MagicMock())
+    viewer = ViewerCallback(keep_open_after_run=True)
+    viewer.init_callback(mock_core_with_step_info)
+    return viewer
+
+
+def test_post_run_does_not_wait_even_if_the_viewer_is_kept_open(viewer_kept_open: ViewerCallback) -> None:
+    """The viewer should wait only after the evaluation, so the result is handed over first."""
+    viewer_kept_open.update = MagicMock()
+
+    viewer_kept_open.post_run()
+
+    viewer_kept_open.update.assert_not_called()
+    glfw.wait_events_timeout.assert_not_called()
+
+
+def test_post_evaluation_keeps_rendering_until_the_window_is_closed(viewer_kept_open: ViewerCallback) -> None:
+    """With `keep_open_after_run`, `post_evaluation` should render frames until the window is closed."""
+    close_requests = iter([False, False, False, True])
+    glfw.window_should_close.side_effect = lambda window: next(close_requests)
+    waiting_states = []
+    viewer_kept_open.update = MagicMock(
+        side_effect=lambda viewport: waiting_states.append(viewer_kept_open._is_waiting_for_close)
+    )
+
+    viewer_kept_open.post_evaluation()
+
+    assert viewer_kept_open.waits_after_evaluation is True
+    assert waiting_states == [True, True]
+    assert glfw.swap_buffers.call_count == 2
+    assert glfw.wait_events_timeout.call_count == 2
+    assert viewer_kept_open._is_waiting_for_close is False
+
+
+def test_post_evaluation_returns_at_once_if_the_window_was_closed_during_the_run(
+    viewer_kept_open: ViewerCallback,
+) -> None:
+    """A window closed during the run should not be waited for."""
+    glfw.window_should_close.return_value = True
+    viewer_kept_open.update = MagicMock()
+
+    viewer_kept_open.post_evaluation()
+
+    viewer_kept_open.update.assert_not_called()

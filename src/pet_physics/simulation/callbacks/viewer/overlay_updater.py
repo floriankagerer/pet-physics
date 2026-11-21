@@ -113,6 +113,14 @@ class OverlayUpdater:
                 "",
             )
 
+        if simulation_status.get("waiting_for_close", None):
+            self._add(
+                overlay,
+                GridPosition.TOP_RIGHT,
+                "Simulation finished, press q to close",
+                "",
+            )
+
         return overlay
 
     def _apply_overlay(self, overlay: dict, viewport: mujoco.MjrRect, context: mujoco.MjrContext) -> None:

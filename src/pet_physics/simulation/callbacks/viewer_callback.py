@@ -34,15 +34,30 @@ INITIAL_CAMERA_VIEW = CameraView(
 )
 """The initial view of the camera."""
 
+_SECONDS_BETWEEN_FRAMES_AFTER_RUN = 1 / 30
+"""The longest time between two frames while a finished run is shown, in seconds. Input is handled at once."""
+
 logger = structlog.get_logger(__name__)
 
 
 class ViewerCallback(BaseCallback):
     """A callback for visualizing a MuJoCo simulation in an interactive viewer."""
 
-    def __init__(self):
-        """Set up the viewer callback."""
+    def __init__(self, keep_open_after_run: bool = False):
+        """Set up the viewer callback.
+
+        Args:
+            keep_open_after_run: Whether the viewer keeps showing the final state of a simulation until the window is
+                closed, e.g., by pressing `q`. The result of the simulation is handed over first, see
+                `post_evaluation`. If `False`, the window closes as soon as the process that runs the simulation ends.
+        """
         super().__init__()
+
+        self._keep_open_after_run = keep_open_after_run
+        """Whether the viewer keeps showing the final state of a simulation until the window is closed."""
+
+        self._is_waiting_for_close = False
+        """Indicates whether a finished run is shown while waiting for the window to be closed."""
 
         # The following attributes are initialized in the `init_callback` method
         self._camera: MjvCamera | None = None
@@ -144,6 +159,30 @@ class ViewerCallback(BaseCallback):
     def post_run(self) -> None:
         """No-op post-run hook; no finalization is required for the viewer."""
         pass
+
+    @property
+    def waits_after_evaluation(self) -> bool:
+        """Whether `post_evaluation` waits until the window is closed."""
+        return self._keep_open_after_run
+
+    def post_evaluation(self) -> None:
+        """Keeps showing the final state of the simulation until the window is closed, if requested.
+
+        Nothing happens if `keep_open_after_run` is `False` or if the window was already closed during the run. The
+        camera can still be moved while waiting, but the simulation does not advance.
+        """
+        if not (self._keep_open_after_run and self._is_initialized):
+            return
+        if glfw.window_should_close(self.visualization_window):
+            return
+
+        self._is_waiting_for_close = True
+        while not glfw.window_should_close(self.visualization_window):
+            viewport_width, viewport_height = glfw.get_framebuffer_size(self.visualization_window)
+            self.update(mujoco.MjrRect(0, 0, viewport_width, viewport_height))
+            glfw.swap_buffers(self.visualization_window)
+            glfw.wait_events_timeout(_SECONDS_BETWEEN_FRAMES_AFTER_RUN)
+        self._is_waiting_for_close = False
 
     def reset(self) -> None:
         """No-op; the viewer state persists across simulation runs."""
@@ -263,7 +302,10 @@ class ViewerCallback(BaseCallback):
             viewport=viewport,
             context=self._context,
             callback_related={"wiggle": self.wiggle_config},
-            simulation_status={"all_items_palletized": self.core.body_teleporter.are_all_body_teleports_applied},
+            simulation_status={
+                "all_items_palletized": self.core.body_teleporter.are_all_body_teleports_applied,
+                "waiting_for_close": self._is_waiting_for_close,
+            },
         )
 
     def __del__(self):
