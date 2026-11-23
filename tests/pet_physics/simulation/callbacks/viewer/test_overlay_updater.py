@@ -123,6 +123,28 @@ def test_update_overlay_includes_palletized_notice_when_status_flag_set(
     assert texts[GridPosition.TOP_RIGHT.value] == ("All items palletized\n", "\n")
 
 
+def test_update_overlay_includes_close_notice_when_waiting_for_close(
+    mock_mjr_overlay: MagicMock, data: mujoco.MjData
+) -> None:
+    """A finished run that waits for the window to be closed should say how to close it, below other notices."""
+    updater = OverlayUpdater()
+
+    updater.update_overlay(
+        model=MagicMock(),
+        data=data,
+        viewport=MagicMock(),
+        context=MagicMock(),
+        callback_related={},
+        simulation_status={"all_items_palletized": True, "waiting_for_close": True},
+    )
+
+    texts = _overlay_texts_by_grid_position(mock_mjr_overlay)
+    assert texts[GridPosition.TOP_RIGHT.value] == (
+        "All items palletized\nSimulation finished, press q to close\n",
+        "\n\n",
+    )
+
+
 @pytest.mark.parametrize("simulation_status", [{}, {"all_items_palletized": False}])
 def test_update_overlay_omits_palletized_notice_when_status_flag_not_set(
     mock_mjr_overlay: MagicMock, data: mujoco.MjData, simulation_status: dict

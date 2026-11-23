@@ -122,3 +122,13 @@ class BaseCallback(ABC):
     def reset(self) -> None:
         """This method resets the object such that it is in its initial state."""
         raise NotImplementedError(_ABSTRACT_METHOD_ERROR_MSG)
+
+    def post_evaluation(self) -> None:
+        """This method is called once the result of a simulation has been handed over, just before the process that
+        ran the simulation ends. It does nothing by default."""
+
+    @property
+    def waits_after_evaluation(self) -> bool:
+        """Whether `post_evaluation` may wait for the user, e.g., until a window is closed. If so, the process that
+        runs the simulation is not stopped after a timeout."""
+        return False

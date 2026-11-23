@@ -138,6 +138,7 @@ class SimulationRunner:
         # collection_body_quantities: CollectionBodyQuantities, <-- explicitly add this!
         core_callbacks: tuple[RecorderCallback | BaseCallback, ...],
         evaluator_registrations: tuple[BaseEvaluator, ...],
+        on_result: Callable[[dict], None] | None = None,
     ) -> list[dict]:
         """Starts the simulation run for the given configurations.
 
@@ -145,6 +146,8 @@ class SimulationRunner:
             model_configurations: All configurations that are used to create models in this simulation run.
             core_callbacks: Callbacks that are executed after every step of the `MuJoCo` core.
             evaluator_registrations: The evaluation callbacks for this simulation run.
+            on_result: If given, called with the evaluation result of each bin as soon as it is known, i.e., before
+                a callback that waits after the evaluation, such as a viewer kept open, lets the run finish.
 
         Returns:
             Contains the evaluation results for every bin in the bin packing response.
@@ -162,9 +165,8 @@ class SimulationRunner:
         for bin_name, bin_model_config in model_configurations.items():
             logger.info(f"start run for '{bin_name}'")
             bin_sim_result = self._start_single(
-                model_generator_configs, bin_model_config, core_callbacks, evaluator_registrations
+                model_generator_configs, bin_model_config, core_callbacks, evaluator_registrations, bin_name, on_result
             )
-            bin_sim_result.update({"bin_name": bin_name})
             response_evaluation_results.append(bin_sim_result)
 
         return response_evaluation_results
@@ -247,6 +249,8 @@ class SimulationRunner:
         model_configuration: ModelConfiguration,
         core_callbacks: tuple[RecorderCallback | BaseCallback, ...],
         evaluator_registrations: tuple[BaseEvaluator, ...],
+        bin_name: str,
+        on_result: Callable[[dict], None] | None = None,
     ) -> dict:
         """This method takes care to run the simulation for a single model configuration. This contains the generation
         of a model, an actual run of the simulation, calling the evaluation callbacks and taking care of the results.
@@ -258,6 +262,8 @@ class SimulationRunner:
             model_configuration: The model configuration for a single bin.
             core_callbacks: Callbacks that are executed after every step of the `MuJoCo` core.
             evaluator_registrations: The evaluation callbacks for this simulation run.
+            bin_name: The name of the bin, added to the result.
+            on_result: If given, called with the final result as soon as it is known.
 
         Returns:
             The evaluation result of this single simulation run.
@@ -265,7 +271,7 @@ class SimulationRunner:
         simulation_successful = False
         TIMEOUT_AFTER_STOP_EVENT_SECONDS = 5
 
-        for active_generator_config in generator_configurations:
+        for config_index, active_generator_config in enumerate(generator_configurations):
             core_callbacks_this_run = list(core_callbacks)
             evaluator_registrations = list(evaluator_registrations)
             simulation_model = self._model_generator.generate(active_generator_config, model_configuration)
@@ -301,8 +307,7 @@ class SimulationRunner:
 
             self._mp_check_whether_stop_event_is_set(stop_event, process.name)
 
-            process.join(timeout=TIMEOUT_AFTER_STOP_EVENT_SECONDS)
-
+            # the result is put to the queue before the stop event is set
             simulation_successful, result_evaluation = queue.get(block=True)
 
             # extend result of evaluation
@@ -310,9 +315,20 @@ class SimulationRunner:
                 {
                     "generator_configuration": active_generator_config.configuration_name,
                     "run_is_valid": simulation_successful,
+                    "bin_name": bin_name,
                 }
             )
             logger.info(result_evaluation)
+
+            is_final_result = simulation_successful or config_index == len(generator_configurations) - 1
+            if is_final_result and on_result is not None:
+                on_result(result_evaluation)
+
+            # a callback that waits for the user, e.g., a viewer kept open, must not be stopped by a timeout
+            waits_for_user = any(
+                getattr(callback, "waits_after_evaluation", False) for callback in core_callbacks_this_run
+            )
+            process.join(timeout=None if waits_for_user else TIMEOUT_AFTER_STOP_EVENT_SECONDS)
 
             process.kill()
 
@@ -363,6 +379,9 @@ class SimulationRunner:
         queue.put((run_is_valid, result_evaluation))
         queue.close()
         stop_event.set()
+
+        for callback in core_callbacks:
+            callback.post_evaluation()
 
     def _extend_callbacks_with_run_validation_callbacks(
         self,

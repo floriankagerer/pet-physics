@@ -35,6 +35,12 @@ def callback() -> _DummyCallback:
     return _DummyCallback()
 
 
+def test_post_evaluation_does_nothing_and_does_not_wait_by_default(callback: _DummyCallback) -> None:
+    """By default, `post_evaluation` should be a no-op that does not keep the simulation process alive."""
+    assert callback.post_evaluation() is None
+    assert callback.waits_after_evaluation is False
+
+
 def test_core_property_raises_before_initialization(callback: _DummyCallback) -> None:
     """Accessing `core` before `init_callback` has been called should raise a `RuntimeError`."""
     with pytest.raises(RuntimeError):
