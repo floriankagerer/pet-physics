@@ -8,6 +8,10 @@ in the order given.
 
 Reading again (`PlanSources.load` with the sets loaded before) parses only files that are new or whose modification
 time changed; the others keep their loaded plans, so their URL ids, boxes and simulations stay as they were.
+
+A genpack run still in progress shows up too: the side file it writes each finished order to (`PLAN.json.partial.jsonl`,
+see plans.PARTIAL_SUFFIX) is listed as "PLAN (in progress)" while it is newer than `PLAN.json` (or there is none yet),
+with the orders finished so far. genpack removes the file when it is done, and `PLAN.json` takes its place.
 """
 
 from __future__ import annotations
@@ -16,8 +20,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pet_physics.webapp.plans import PlanFormatError, load_plans
+from pet_physics.webapp.plans import PARTIAL_SUFFIX, PlanFormatError, load_plans
 from pet_physics.webapp.server import EDIT_PREFIX, PlanSet
+
+IN_PROGRESS = " (in progress)"
+"""What the label of a genpack run in progress ends with."""
 
 
 @dataclass
@@ -89,6 +96,22 @@ class PlanSources:
                     continue
                 named_paths.add(path)  # a file under two of the directories is shown once
                 entries.append(_Entry(relative.with_suffix("").as_posix(), path, None, True))
+            # Runs in progress: a side file newer than its plan (a run writing over an earlier plan), or with none yet.
+            for path in sorted(root.rglob(f"*.json{PARTIAL_SUFFIX}")):
+                relative = path.relative_to(root)
+                if any(part.startswith(".") for part in relative.parts) or path in named_paths:
+                    continue
+                if skip is not None and (path == skip or skip in path.parents):
+                    continue
+                final = path.with_name(path.name[: -len(PARTIAL_SUFFIX)])
+                try:
+                    if final.exists() and final.stat().st_mtime >= path.stat().st_mtime:
+                        continue  # left behind by a finished run (--keep-partial)
+                except OSError:
+                    continue
+                named_paths.add(path)
+                label = final.relative_to(root).with_suffix("").as_posix() + IN_PROGRESS
+                entries.append(_Entry(label, path, None, True))
         return entries
 
     def load(self, known: dict[str, PlanSet] | None = None, strict: bool = False) -> Loaded:
@@ -119,6 +142,8 @@ class PlanSources:
                     plan_set = before
                 else:
                     orders = load_plans(entry.path, orders=self.orders)
+                    if not orders and str(entry.path).endswith(PARTIAL_SUFFIX):
+                        continue  # a run that has not finished an order yet
                     if not orders:
                         raise PlanFormatError(f"'{entry.path}' contains no orders")
                     plan_set = PlanSet(unique, entry.label, str(entry.path), orders, mtime)

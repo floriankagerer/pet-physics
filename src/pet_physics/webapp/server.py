@@ -44,7 +44,7 @@ from pet_physics.data_model.packing.action import Action
 from pet_physics.data_model.packing.orientation import Orientation
 from pet_physics.data_model.packing.packing_plan import PackingPlan
 from pet_physics.data_model.packing.position_3d import Position3D
-from pet_physics.webapp.plans import OrderPlan
+from pet_physics.webapp.plans import PARTIAL_SUFFIX, OrderPlan
 from pet_physics.webapp.slenderness import SlendernessError, check_slenderness
 from pet_physics.webapp.simulation import SimulationCancelled, SimulationSettings, describe_boxes, run_simulation
 
@@ -147,6 +147,7 @@ class App:
                 "modified": p.mtime,
                 "n_orders": len(p.orders),
                 "n_incomplete": sum(1 for o in p.orders.values() if o.unpacked),
+                "in_progress": p.path.endswith(PARTIAL_SUFFIX),
             }
             for p in self.plan_sets.values()
         ]

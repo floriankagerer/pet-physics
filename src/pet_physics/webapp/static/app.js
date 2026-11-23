@@ -16,8 +16,15 @@ const FLOOR_Z = -0.144;
 const GROUND_OFFSET = 0.35;   // gap between the pallet and the first column of left-out boxes (m)
 const GROUND_GAP = 0.06;      // gap between left-out boxes (m)
 const POLL_MS = 400;
+// The plan files are read again on their own: every FOLLOW_MS while a genpack run is in progress (its side file,
+// PLAN.json.partial.jsonl, gains a line per order it finishes), every LOOK_MS otherwise (to find new runs and files).
+const FOLLOW_MS = 15000;
+const LOOK_MS = 60000;
+const PARTIAL_SUFFIX = '.partial.jsonl';
 
 const state = {
+  reloading: false,
+  followTimer: null,
   binMm: [1200, 800, 2000],
   plans: [],
   planId: null,
@@ -359,7 +366,10 @@ function renderPlanPicker() {
     .map((p) => {
       const when = modifiedText(p.modified);
       const title = when ? `${p.path} (changed ${when})` : p.path;
-      return `<option value="${escapeHtml(p.id)}" title="${escapeHtml(title)}">${escapeHtml(p.label)}${when ? ` · ${escapeHtml(when)}` : ''} (${p.n_orders - p.n_incomplete}/${p.n_orders} complete)</option>`;
+      const count = p.in_progress
+        ? `${p.n_orders} order${p.n_orders === 1 ? '' : 's'} so far`
+        : `${p.n_orders - p.n_incomplete}/${p.n_orders} complete`;
+      return `<option value="${escapeHtml(p.id)}" title="${escapeHtml(title)}">${escapeHtml(p.label)}${when ? ` · ${escapeHtml(when)}` : ''} (${count})</option>`;
     })
     .join('');
   $('plan-picker').hidden = state.plans.length < 2;
@@ -367,13 +377,20 @@ function renderPlanPicker() {
 }
 
 // Reads the plan files again (new files in the plan directories, files that changed) and stays on the plan and
-// order shown if they are still there.
-async function reloadPlans() {
+// order shown if they are still there. `auto`: a reading the page made on its own (scheduleFollow), which says
+// nothing unless something changed. A run in progress that gained orders only adds them to the list (the order on
+// screen stays as it is); a run that finished is followed to the plan file it wrote.
+async function reloadPlans(auto = false) {
+  if (state.reloading) return;
+  state.reloading = true;
   const button = $('reload-plans');
   const status = $('reload-status');
-  button.disabled = true;
-  status.textContent = 'reading…';
-  status.title = '';
+  if (!auto) {
+    button.disabled = true;
+    status.textContent = 'reading…';
+    status.title = '';
+  }
+  const before = state.plans.find((p) => p.id === state.planId);
   try {
     const data = await postJson('/api/reload', {});
     state.plans = data.plans;
@@ -383,23 +400,65 @@ async function reloadPlans() {
     if (data.changed.length) parts.push(`${data.changed.length} changed`);
     if (data.removed.length) parts.push(`${data.removed.length} gone`);
     if (data.skipped.length) parts.push(`${data.skipped.length} skipped`);
-    status.textContent = parts.length ? parts.join(' · ') : 'no changes';
-    status.title = data.skipped.length ? `skipped:\n${data.skipped.join('\n')}` : '';
+    const when = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    if (!auto || data.added.length || data.changed.length || data.removed.length) {
+      status.textContent = (parts.length ? parts.join(' · ') : 'no changes') + (auto ? ` (${when})` : '');
+      status.title = data.skipped.length ? `skipped:\n${data.skipped.join('\n')}` : '';
+    }
     if (!state.plans.some((p) => p.id === state.planId)) {
+      // A run that finished: the plan it wrote takes the place of its side file.
+      const done = before?.in_progress
+        ? state.plans.find((p) => p.path === before.path.slice(0, -PARTIAL_SUFFIX.length))
+        : undefined;
       state.edit.history = [];
-      state.planId = state.plans[0].id;
+      state.planId = done ? done.id : state.plans[0].id;
       $('plan').value = state.planId;
-      await loadOrders(null);
+      await loadOrders(done ? state.order?.id : null);
       updateHash();
     } else if (data.changed.includes(state.planId)) {
-      state.edit.history = [];
-      await loadOrders(state.order?.id);
+      const now = state.plans.find((p) => p.id === state.planId);
+      if (now?.in_progress && before?.in_progress) {
+        await refreshOrders();
+      } else {
+        state.edit.history = [];
+        await loadOrders(state.order?.id);
+      }
     }
   } catch (error) {
-    status.textContent = `could not reload: ${error.message}`;
+    if (!auto) status.textContent = `could not reload: ${error.message}`;
   } finally {
     button.disabled = false;
+    state.reloading = false;
+    scheduleFollow();
   }
+}
+
+// The next reading of the plan files the page makes on its own (see FOLLOW_MS).
+function scheduleFollow() {
+  clearTimeout(state.followTimer);
+  state.followTimer = null;
+  if ($('reload-row').hidden) return;   // the server cannot read its plans again
+  const running = state.plans.some((p) => p.in_progress);
+  state.followTimer = setTimeout(() => reloadPlans(true), running ? FOLLOW_MS : LOOK_MS);
+}
+
+// The order list of the plan shown, again (a run in progress finished more orders); the order on screen stays.
+async function refreshOrders() {
+  const data = await getJson(`${planUrl()}/orders`);
+  state.orders = data.orders;
+  renderPlanSummary();
+  const list = $('orders');
+  const scroll = list.scrollTop;
+  renderOrderList();
+  list.scrollTop = scroll;
+}
+
+function renderPlanSummary() {
+  const incomplete = state.orders.filter((o) => o.n_unpacked > 0).length;
+  const running = state.plans.find((p) => p.id === state.planId)?.in_progress;
+  $('plan-summary').textContent =
+    `${state.orders.length} orders${running ? ' so far' : ''} · ${incomplete} incomplete · pallet ${state.binMm.join(' × ')} mm` +
+    (running ? ` · packing, the list grows every ${FOLLOW_MS / 1000} s` : '');
 }
 
 async function loadPlans() {
@@ -413,14 +472,14 @@ async function loadPlans() {
   state.planId = state.plans.some((p) => p.id === wanted) ? wanted : state.plans[0].id;
   select.value = state.planId;
   await loadOrders(hash.get('order'));
+  scheduleFollow();
 }
 
 async function loadOrders(keepOrder) {
   const data = await getJson(`${planUrl()}/orders`);
   state.binMm = data.bin_size_mm;
   state.orders = data.orders;
-  const incomplete = state.orders.filter((o) => o.n_unpacked > 0).length;
-  $('plan-summary').textContent = `${state.orders.length} orders · ${incomplete} incomplete · pallet ${state.binMm.join(' × ')} mm`;
+  renderPlanSummary();
   renderOrderList();
   if (keepOrder && state.orders.some((o) => o.id === keepOrder)) {
     await selectOrder(keepOrder);
@@ -1112,7 +1171,7 @@ async function postJson(url, payload) {
 $('plan').addEventListener('change', (e) => switchPlan(e.target.value).catch((error) => {
   $('plan-summary').textContent = `could not load the plan: ${error.message}`;
 }));
-$('reload-plans').addEventListener('click', reloadPlans);
+$('reload-plans').addEventListener('click', () => reloadPlans(false));
 $('filter').addEventListener('input', renderOrderList);
 $('only-incomplete').addEventListener('change', renderOrderList);
 $('simulate').addEventListener('click', simulate);

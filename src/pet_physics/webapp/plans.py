@@ -61,11 +61,31 @@ class PlanFormatError(ValueError):
     """Raised when a plan file cannot be read as either supported format."""
 
 
+PARTIAL_SUFFIX = ".partial.jsonl"
+"""genpack writes each order to `PLAN.json.partial.jsonl` as it finishes it (one JSON line, `{"order_id": ...,
+"result": <the order's entry in the plan>}`), and removes the file once it has written `PLAN.json`."""
+
+
 def _read_json(path: Path) -> dict:
     with open(path) as file:
         content = json.load(file)
     if not isinstance(content, dict):
         raise PlanFormatError(f"'{path}' does not contain a JSON object keyed by order id")
+    return content
+
+
+def _read_partial(path: Path) -> dict:
+    """The orders of a run of genpack still in progress, from its side file (see PARTIAL_SUFFIX). A line that does not
+    parse (the one being written) is left out."""
+    content: dict = {}
+    with open(path) as file:
+        for line in file:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and isinstance(record.get("order_id"), str) and isinstance(record.get("result"), dict):
+                content[record["order_id"]] = record["result"]
     return content
 
 
@@ -139,7 +159,8 @@ def load_plans(plan_path: Path, orders_path: Path | None = None, orders: dict | 
     """Reads a plan file (either format) and, optionally, the BED-BPP order data.
 
     Args:
-        plan_path: The packing plan JSON file.
+        plan_path: The packing plan JSON file, or the side file of a genpack run in progress (`PLAN.json.partial.jsonl`,
+            see PARTIAL_SUFFIX): the orders it has finished so far.
         orders_path: The BED-BPP orders JSON file (`{order_id: {"item_sequence": {...}}}`); required for genpack plans.
         orders: The order data already read (see `load_orders`), instead of `orders_path`.
 
@@ -149,7 +170,7 @@ def load_plans(plan_path: Path, orders_path: Path | None = None, orders: dict | 
     Raises:
         PlanFormatError: If the file is in neither format, or a genpack plan is given without order data.
     """
-    raw = _read_json(plan_path)
+    raw = _read_partial(plan_path) if str(plan_path).endswith(PARTIAL_SUFFIX) else _read_json(plan_path)
     if orders is None and orders_path is not None:
         orders = _read_json(orders_path)
     plans: dict[str, OrderPlan] = {}

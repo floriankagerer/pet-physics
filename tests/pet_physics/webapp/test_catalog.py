@@ -123,3 +123,36 @@ def test_reload_over_http(tmp_path: Path) -> None:
             raise AssertionError("reload without sources must fail")
     finally:
         fixed.shutdown()
+
+
+def test_run_in_progress(tmp_path: Path) -> None:
+    """A genpack run in progress (its side file, PLAN.json.partial.jsonl) is listed as "PLAN (in progress)" with the
+    orders it has finished, a line still being written left out; not before it has finished an order; and no more
+    once PLAN.json is newer (the run is done; with --keep-partial the side file stays behind)."""
+    orders = {order: {"item_sequence": {"1": _item(1)}} for order in ("0001", "0002")}
+    entry = {"packing_plan": [{"item_id": 1, "x": 0, "y": 0, "z": 0, "rotation": 0}], "unpacked": []}
+    plans = tmp_path / "plans"
+    plans.mkdir()
+    side = plans / "run.json.partial.jsonl"
+    side.write_text("")
+    sources = PlanSources([], [plans], orders=orders)
+    nothing_yet = sources.load()
+    assert nothing_yet.sets == [] and nothing_yet.skipped == []
+
+    side.write_text(json.dumps({"order_id": "0001", "result": entry}) + "\n" + '{"order_id": "0002", "res')
+    app = App(sources.load().sets, (1200, 800, 2000), sources=sources)
+    assert [(p["label"], p["n_orders"], p["in_progress"]) for p in app.plan_summaries()] == [("run (in progress)", 1, True)]
+
+    with open(side, "a") as file:
+        file.write('ult": ' + json.dumps(entry) + "}\n")
+    later = side.stat().st_mtime + 1
+    os.utime(side, (later, later))
+    assert app.reload()["changed"] == ["run-in-progress"]
+    assert app.plan_summaries()[0]["n_orders"] == 2
+
+    final = plans / "run.json"
+    final.write_text(json.dumps({"0001": entry, "0002": entry}))
+    os.utime(final, (later + 1, later + 1))
+    changes = app.reload()
+    assert changes["added"] == ["run"] and changes["removed"] == ["run-in-progress"]
+    assert [(p["label"], p["n_orders"], p["in_progress"]) for p in app.plan_summaries()] == [("run", 2, False)]

@@ -64,7 +64,11 @@ With several plans (for example two solver settings on the same orders) the page
 recently modified first (JSON files that are not plans, or are plans of orders `--orders` does not have, are skipped;
 so is the `--edits-dir`). A file also named on the command line keeps its label; named files outside the directories
 follow the directory's plans. **Reload plans** reads the files again: new files appear, changed ones are read anew
-(only those), deleted ones go, and the page stays on the plan and order it shows if they are still there.
+(only those), deleted ones go, and the page stays on the plan and order it shows if they are still there. The page
+also does this on its own: every 15 s while a genpack run is in progress, every 60 s otherwise. A run in progress
+is the side file genpack writes each finished order to, `PLAN.json.partial.jsonl`; it is listed as
+"PLAN (in progress)" with the orders finished so far, which are added to the order list as they come without
+resetting the order shown, and when genpack has written `PLAN.json` the page moves on to it.
 
 Then open http://127.0.0.1:8765/. `PLAN.json` is a packing plan in PET-Physics' format (as in
 [examples](./examples/)) or in genpack's (`{order_id: {"packing_plan": [...], "unpacked": [...]}}`); a genpack plan
