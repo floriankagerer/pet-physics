@@ -48,3 +48,7 @@ data that supports the detection of boxes that might be overloaded.
 <!-- -------------------------------------------------------------- -->
 ## <div align="center">Scripts</div>
 Demo scripts for different applications are in the folder [examples](./examples/).
+
+<!-- -------------------------------------------------------------- -->
+## <div align="center">License</div>
+This project is licensed under the [MIT License](LICENSE).
